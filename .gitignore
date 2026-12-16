@@ -34,3 +34,9 @@ scripts/data/
 
 # Runtime state written by the adaptive retrainer (not source)
 app/risk_scoring/retrain_state.json
+
+# Expo local development files
+.expo/
+
+# Local database backups
+*.sql

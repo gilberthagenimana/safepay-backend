@@ -1,3 +1,4 @@
+
 """SQLAlchemy engine + session factory + FastAPI dependency."""
 
 from __future__ import annotations
@@ -5,21 +6,24 @@ from __future__ import annotations
 import os
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
 
-# SQLite needs check_same_thread=False when used with FastAPI's thread-per-request
+
+# SQLite needs check_same_thread=False when used with FastAPI.
 connect_args: dict[str, object] = {}
+
 if settings.database_url.startswith("sqlite"):
     connect_args = {"check_same_thread": False}
 
-# SQL echo is opt-in only via SQL_ECHO=1 — logging every query is hugely
-# chatty and slows the dev server down a lot. Keep it off by default even
-# in debug mode.
+
+# SQL echo is opt-in via SQL_ECHO=1.
 SQL_ECHO = os.getenv("SQL_ECHO", "").lower() in ("1", "true", "yes")
 
+
+# Create SQLAlchemy engine.
 engine = create_engine(
     settings.database_url,
     echo=SQL_ECHO,
@@ -30,6 +34,23 @@ engine = create_engine(
     max_overflow=20,
 )
 
+
+# Set the PostgreSQL schema for every new database connection.
+def set_postgres_search_path(dbapi_connection, connection_record):
+    """Ensure PostgreSQL uses the public schema."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("SET search_path TO public")
+    finally:
+        cursor.close()
+
+
+# Register the connection event only for PostgreSQL.
+if settings.database_url.startswith("postgres"):
+    event.listen(engine, "connect", set_postgres_search_path)
+
+
+# Create database session factory.
 SessionLocal = sessionmaker(
     bind=engine,
     autoflush=False,
@@ -40,7 +61,7 @@ SessionLocal = sessionmaker(
 
 
 def get_db() -> Generator[Session, None, None]:
-    """FastAPI dependency that yields a database session and closes it after."""
+    """FastAPI dependency that yields a database session."""
     db = SessionLocal()
     try:
         yield db
