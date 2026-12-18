@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import DateTime, Enum, ForeignKey, String
+from sqlalchemy import Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -59,7 +60,7 @@ class RecipientVerification(Base):
 
     # Audit: who triggered the lookup (the sender).
     requested_by: Mapped[Optional[str]] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=True, index=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=True, index=True,
     )
 
     verified_at: Mapped[datetime] = mapped_column(

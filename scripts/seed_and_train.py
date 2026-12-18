@@ -40,6 +40,8 @@ import sys
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from sqlalchemy import func  # noqa: E402
+
 from app.database import Base, SessionLocal, engine  # noqa: E402
 # Import every model so create_all + FKs resolve.
 from app.models import behavioral_profile as _bp  # noqa: F401,E402
@@ -133,10 +135,73 @@ def features_from_state(
     ]
 
 
+# --- PHASE 1.1 synthetic-data + schema safety -------------------------------
+# `--reset` must NEVER delete real production data. Synthetic rows are only
+# those created by `persist()` with emails `...@<domain>`; we delete ONLY those,
+# ONLY when the domain is a reserved synthetic domain, ONLY when explicitly
+# approved, and NEVER against a production Neon pooled endpoint.
+_RESERVED_SYNTHETIC_TLDS = (".test", ".example", ".invalid", ".localhost")
+_KNOWN_SYNTHETIC_DOMAINS = ("seed.safepay",)
+_LIKE_ESCAPE_CHARS = ("%", "_", "\\")
+
+
+def _is_production_neon_pooled(url) -> bool:
+    """True if `url` is a Neon `*.neon.tech` POOLED (PgBouncer) endpoint. No URL printed."""
+    host = (getattr(url, "host", None) or "").strip().lower()
+    return bool(host) and host.endswith(".neon.tech") and "-pooler" in host
+
+
+def _synthetic_domain(domain: str) -> str:
+    """Normalise + validate a synthetic email domain. Rejects anything not clearly synthetic."""
+    d = (domain or "").strip().lower().lstrip("@").rstrip(".")
+    if not d:
+        raise ValueError("synthetic domain must be non-empty")
+    if "@" in d or "/" in d or "\\" in d or " " in d or any(ch in d for ch in _LIKE_ESCAPE_CHARS):
+        raise ValueError(f"unsafe synthetic domain: {domain!r}")
+    reserved = d in _KNOWN_SYNTHETIC_DOMAINS or d.endswith(_RESERVED_SYNTHETIC_TLDS)
+    if not reserved:
+        raise ValueError(
+            "refusing --reset: domain must be a reserved synthetic domain "
+            f"({', '.join(_KNOWN_SYNTHETIC_DOMAINS + _RESERVED_SYNTHETIC_TLDS)}); got {domain!r}"
+        )
+    return d
+
+
+def _escape_like(value: str) -> str:
+    out = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return out
+
+
 def reset_synthetic(db, domain: str) -> None:
-    """Delete previously-seeded synthetic rows (idempotent re-runs)."""
-    seeded = db.query(User).filter(User.email.like(f"%@{domain}")).all()
-    ids = [u.id for u in seeded]
+    """Delete ONLY previously-seeded synthetic rows (idempotent re-runs).
+
+    Never deletes real users/data: requires a reserved synthetic domain, matches
+    synthetic `email ...@<domain>`, restricts `ids` to synthetic users, and
+    deletes only `Transaction`/`BehavioralProfile` rows belonging to those
+    synthetic ids. Refuses on a production Neon pooled endpoint. Caller must
+    already require explicit approval. No SQL is issued here directly.
+    """
+    domain = _synthetic_domain(domain)  # raises before any delete if unsafe
+
+    # Never run destructive reset against production Neon pooled endpoint.
+    try:
+        bound_url = db.get_bind().url  # type: ignore[union-attr]
+    except Exception:
+        bound_url = getattr(engine, "url", None)
+    if _is_production_neon_pooled(bound_url) or _is_production_neon_pooled(getattr(engine, "url", None)):
+        raise RuntimeError(
+            "refusing --reset against a production Neon pooled endpoint; nothing was deleted"
+        )
+
+    pattern = f"%@{_escape_like(domain)}"
+    seeded = (
+        db.query(User)
+        .filter(User.email.isnot(None))
+        .filter(func.lower(User.email).like(pattern, escape="\\"))
+        .all()
+    )
+    # Only ever consider synthetic users (exact `@<domain>` suffix; synthetic-only).
+    ids = [u.id for u in seeded if u.email and u.email.strip().lower().endswith("@" + domain)]
     if not ids:
         print("reset: no prior synthetic users found")
         return
@@ -471,34 +536,82 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="SafepayAI synthetic dataset + trainer")
     ap.add_argument("--users", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--domain", default="seed.safepay", help="email domain marking synthetic users")
+    ap.add_argument("--domain", default="seed.safepay", help="email domain marking synthetic users (reserved synthetic only)")
     ap.add_argument("--start-days-ago", type=int, default=180)
     ap.add_argument("--fraud-rate", type=float, default=0.02,
                     help="approximate share of fraud transactions (e.g. 0.05)")
-    ap.add_argument("--reset", action="store_true", help="delete prior synthetic rows first")
+    ap.add_argument("--reset", action="store_true",
+                    help="delete prior synthetic rows first; REQUIRES --i-approve-destructive-reset + --i-approve-synthetic-data; synthetic-only")
     ap.add_argument("--no-seed", action="store_true", help="skip writing to safepay.db")
     ap.add_argument("--no-train", action="store_true", help="skip model training")
     ap.add_argument("--csv", default="scripts/data/transactions_dataset.csv")
     ap.add_argument("--model-path", default="app/risk_scoring/models/risk_v1.joblib")
+    # --- PHASE 1.1 explicit authorizations (default OFF; nothing happens without them) ---
+    ap.add_argument("--i-approve-schema-changes", action="store_true",
+                    help="REQUIRED to run Base.metadata.create_all (schema changes). Without it nothing is executed.")
+    ap.add_argument("--i-approve-synthetic-data", action="store_true",
+                    help="REQUIRED to seed synthetic data into the DB (persist). Without it no synthetic rows are written.")
+    ap.add_argument("--i-approve-destructive-reset", action="store_true",
+                    help="REQUIRED with --reset to delete prior SYNTHETIC rows. Never deletes real data; refused on production Neon pooled.")
     args = ap.parse_args()
 
+    # Validate synthetic domain BEFORE anything; `_synthetic_domain` rejects unsafe input.
+    synthetic_domain = _synthetic_domain(args.domain)
+
+    # ---- SCHEMA CHANGES: explicit + never production Neon pooled ----
+    if not args.i_approve_schema_changes:
+        print(
+            "Refusing schema changes (Base.metadata.create_all). Nothing was executed.\n"
+            "Re-run with `--i-approve-schema-changes`."
+        )
+        raise SystemExit(2)
+    if _is_production_neon_pooled(getattr(engine, "url", None)):
+        print(
+            "Refusing schema changes against a production Neon POOLED endpoint. Nothing was executed.\n"
+            "Use a Neon NON-pooled (direct) endpoint + backup/branch. DATABASE_URL not printed."
+        )
+        raise SystemExit(3)
     Base.metadata.create_all(bind=engine)
+
+    # ---- `--reset` (destructive, synthetic-only) safety ----
+    do_seed = not args.no_seed
+    if args.reset:
+        if not args.i_approve_destructive_reset:
+            print("Refusing `--reset`. Re-run with `--i-approve-destructive-reset`. Nothing was deleted.")
+            raise SystemExit(2)
+        if not args.i_approve_synthetic_data:
+            print("Refusing `--reset` without `--i-approve-synthetic-data`. Nothing was deleted.")
+            raise SystemExit(2)
+        if not do_seed:
+            print("Refusing `--reset` with `--no-seed`. Nothing was deleted.")
+            raise SystemExit(2)
+        if _is_production_neon_pooled(getattr(engine, "url", None)):
+            print("Refusing `--reset` against a production Neon POOLED endpoint. Nothing was deleted.")
+            raise SystemExit(3)
+
+    # ---- SYNTHETIC SEEDING: explicit ----
+    if do_seed and not args.i_approve_synthetic_data:
+        print(
+            "Refusing synthetic-data seeding. Nothing was written.\n"
+            "Re-run with `--i-approve-synthetic-data`, or use `--no-seed`."
+        )
+        raise SystemExit(2)
 
     users, txns, profiles, rows = generate(
         n_users=args.users,
         seed=args.seed,
-        domain=args.domain,
+        domain=synthetic_domain,
         start_days_ago=args.start_days_ago,
         fraud_rate=args.fraud_rate,
     )
 
     write_csv(rows, BACKEND_ROOT / args.csv)
 
-    if not args.no_seed:
+    if do_seed and args.i_approve_synthetic_data:
         db = SessionLocal()
         try:
             if args.reset:
-                reset_synthetic(db, args.domain)
+                reset_synthetic(db, synthetic_domain)  # re-validates synthetic-only + production refusal
             persist(db, users, txns, profiles)
         finally:
             db.close()

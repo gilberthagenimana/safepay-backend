@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import DateTime, Enum, ForeignKey, JSON, String, Text
+from sqlalchemy import Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -75,7 +76,7 @@ class AuditLog(Base):
 
     # Who — denormalize email so reports survive user renames/deletions.
     actor_user_id: Mapped[Optional[str]] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=True, index=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=True, index=True,
     )
     actor_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     actor_role: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)

@@ -25,6 +25,7 @@ from sqlalchemy import (
     Numeric,
     String,
 )
+from sqlalchemy import Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -63,7 +64,7 @@ class Transaction(Base):
     )
 
     sender_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=False, index=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True,
     )
 
     kind: Mapped[TransactionKind] = mapped_column(
@@ -84,7 +85,7 @@ class Transaction(Base):
     # If the recipient is a registered SafePay user, link them for future
     # behavioural-graph analytics. Nullable since most recipients won't be.
     recipient_user_id: Mapped[Optional[str]] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=True, index=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=True, index=True,
     )
 
     source: Mapped[MoneySource] = mapped_column(

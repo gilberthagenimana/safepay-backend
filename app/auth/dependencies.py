@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -37,7 +38,15 @@ def _load_user(db: Session, payload: dict[str, Any]) -> User:
     if not user_id:
         raise credentials_exc
 
-    user = db.get(User, user_id)
+    # `users.id` is a native UUID column. A `sub` claim that isn't a valid
+    # UUID can never match a row, so reject it as invalid credentials (401)
+    # instead of letting PostgreSQL raise a `uuid` cast error (500).
+    try:
+        normalized_user_id = str(uuid.UUID(str(user_id)))
+    except (ValueError, AttributeError, TypeError):
+        raise credentials_exc from None
+
+    user = db.get(User, normalized_user_id)
     if not user:
         raise credentials_exc
     if not user.is_active:

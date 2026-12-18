@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     # Database
     database_url: str = "sqlite:///./safepay.db"
 
+    # NOTE (PHASE 1.1): no schema/seeding toggles here. `app.main.lifespan`
+    # never calls create_all / DEV_COLUMN_PATCHES / ensure_catalog /
+    # ensure_admin. Schema changes are explicit + reviewed, applied only by
+    # scripts.apply_migration (gated `--i-approve-schema-changes`, refuses
+    # production Neon pooled endpoints) or Alembic; `database_url` is the
+    # only DB setting and is unchanged. (Earlier unused auto_create_schema /
+    # run_startup_schema_patches / seed_on_startup flags removed.)
+
     # JWT
     jwt_secret: str = Field(default="change-me-to-a-long-random-string")
     jwt_algorithm: str = "HS256"

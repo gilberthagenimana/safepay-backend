@@ -5,13 +5,33 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import bcrypt
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 
 from app.config import settings
 from app.models.user import UserRole
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+class _BcryptContext:
+    """Direct bcrypt wrapper compatible with bcrypt >= 4.1 (avoids passlib wrap-bug probe)."""
+
+    @staticmethod
+    def _to_bytes(secret: str) -> bytes:
+        return secret.encode("utf-8")[:72]
+
+    def hash(self, secret: str) -> str:
+        return bcrypt.hashpw(self._to_bytes(secret), bcrypt.gensalt()).decode("utf-8")
+
+    def verify(self, plain: str, hashed: str) -> bool:
+        if not hashed:
+            return False
+        try:
+            return bcrypt.checkpw(self._to_bytes(plain), hashed.encode("utf-8"))
+        except ValueError:
+            return False
+
+
+pwd_context = _BcryptContext()
 
 
 # ─── Passwords ───────────────────────────────────────────────────────────
@@ -47,7 +67,8 @@ def create_access_token(
     # stored as a string), so normalise either way.
     role_str = role.value if isinstance(role, UserRole) else str(role)
     payload: dict[str, Any] = {
-        "sub": subject,
+        # `users.id` is a native UUID; `sub` is always a UUID string.
+        "sub": str(subject),
         "role": role_str,
         "exp": int(expire_at.timestamp()),
         "mfa": mfa,

@@ -81,7 +81,7 @@ def log_audit(
     """Persist an audit-log row. Never raises — returns None on failure."""
     try:
         row = AuditLog(
-            actor_user_id=actor.id if actor else None,
+            actor_user_id=(str(actor.id) if actor and actor.id is not None else None),
             actor_email=actor.email if actor else None,
             actor_role=actor.role.value if actor and actor.role and hasattr(actor.role, "value") else (str(actor.role) if actor and actor.role else None),
             action=action,

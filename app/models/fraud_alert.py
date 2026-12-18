@@ -21,6 +21,7 @@ from sqlalchemy import (
     Numeric,
     String,
 )
+from sqlalchemy import Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -49,7 +50,7 @@ class FraudAlert(Base):
     )
 
     user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=False, index=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True,
     )
     transaction_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("transactions.id"), nullable=True, index=True,

@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import DateTime, Enum, ForeignKey, String, Text
+from sqlalchemy import Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -39,7 +40,7 @@ class CaseFile(Base):
         String(36), primary_key=True, default=lambda: str(uuid.uuid4()),
     )
     subject_user_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=False, index=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True,
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -58,10 +59,10 @@ class CaseFile(Base):
     )
 
     opened_by_id: Mapped[Optional[str]] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=True,
     )
     assigned_to_id: Mapped[Optional[str]] = mapped_column(
-        String(36), ForeignKey("users.id"), nullable=True, index=True,
+        Uuid(as_uuid=False), ForeignKey("users.id"), nullable=True, index=True,
     )
 
     related_alert_id: Mapped[Optional[str]] = mapped_column(

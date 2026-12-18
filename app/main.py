@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import text
 
 from app.admin.anomalies_router import router as anomalies_router
 from app.admin.audit_router import router as audit_router
@@ -27,11 +26,14 @@ from app.auth.router import router as auth_router
 from app.auth.security_router import router as auth_security_router
 from app.billers.router import router as billers_router
 from app.config import settings
-from app.database import Base, SessionLocal, engine
+from app.database import Base  # noqa: F401  (registered models build schema; app uses app.database.engine lazily)
 from app.fraud.router import router as fraud_router
 from app.realtime.router import router as realtime_router
 from app.recipients.router import router as recipients_router
-# Importing models registers them on Base.metadata so create_all picks them up.
+# Importing models registers them on Base.metadata so explicit schema tooling
+# (scripts.apply_migration / Alembic / reviewed `CREATE`) can build the schema.
+# NOTE: registering models does NOT trigger any DDL; startup no longer runs
+# Base.metadata.create_all.
 from app.models import audit_log as _audit_log  # noqa: F401
 from app.models import behavioral_profile as _behavioral_profile  # noqa: F401
 from app.models import biller as _biller  # noqa: F401
@@ -50,15 +52,14 @@ from app.models import user as _user  # noqa: F401
 from app.models import role as _role  # noqa: F401
 from app.models import wallet as _wallet  # noqa: F401
 from app.risk_scoring.router import router as risk_router
-from app.services.billers import ensure_catalog
-from app.services.bootstrap import ensure_admin
 from app.storage import UPLOAD_DIR
 from app.transactions.router import router as transactions_router
 from app.users.router import router as users_router
 
 
-# Dev-only idempotent schema patches. Production should use Alembic; this
-# keeps the demo moving without rebuilding the DB on every additive change.
+# Dev-only idempotent schema patches. NOT applied at FastAPI startup.
+# Kept for explicit, opt-in use by scripts.apply_migration; production should
+# use reviewed Alembic migrations instead. Entries are preserved verbatim.
 DEV_COLUMN_PATCHES = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS national_id VARCHAR(40)",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS id_type VARCHAR(20)",
@@ -96,23 +97,23 @@ async def lifespan(_app: FastAPI):
     from app.services.realtime import manager as realtime_manager
 
     realtime_manager.set_loop(asyncio.get_running_loop())
-    Base.metadata.create_all(bind=engine)
-    if settings.database_url.startswith("postgres"):
-        # ALTER TYPE ADD VALUE must run with AUTOCOMMIT — Postgres won't allow
-        # the new enum value to be referenced from the same transaction. Run
-        # every patch with autocommit isolation to keep things simple.
-        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-            for sql in DEV_COLUMN_PATCHES:
-                try:
-                    conn.execute(text(sql))
-                except Exception as exc:
-                    # Patches are idempotent-ish; log + continue rather than abort.
-                    print(f"[lifespan] patch failed (likely already applied): {sql} → {exc}")
-    # Ensure the biller catalog (reference data, not user-specific) is populated,
-    # and that a default admin exists so the web app is usable out of the box.
-    with SessionLocal() as db:
-        ensure_catalog(db)
-        ensure_admin(db)
+
+    # ------------------------------------------------------------------
+    # PHASE 1 — database protection.
+    #
+    # FastAPI startup performs NO automatic schema or data changes.
+    #   * Base.metadata.create_all(...)            -> NOT called here
+    #   * DEV_COLUMN_PATCHES                       -> NOT applied here
+    #   * ensure_catalog(...)                      -> NOT called here
+    #   * ensure_admin(...)                        -> NOT called here
+    #
+    # The SQLAlchemy engine is constructed in app.database.session and opens
+    # connections lazily for requests (get_db); no DDL/DML is issued at
+    # startup. Schema changes must be applied explicitly, reviewed, and run
+    # on a separate (non-pooled) endpoint — see scripts.apply_migration
+    # (gated `--i-approve-schema-changes`, refuses production Neon pooled)
+    # / Alembic. No app.config flag enables any startup schema change.
+    # ------------------------------------------------------------------
     yield
 
 
